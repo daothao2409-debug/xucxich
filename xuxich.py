@@ -1,11 +1,12 @@
 cat > ~/Documents/xuxich.py << 'PYEND'
+#!/usr/bin/env python3
 import ctypes, time, sys
 
 def log(*a):
     print(*a, flush=True)
 
 log("=" * 60)
-log("hotd0g full test - protocols, connection, resolveBookmarkData")
+log("hotd0g full test v1 - protocols, connection, resolveBookmarkData")
 log("=" * 60)
 
 # [1] dlopen private frameworks
@@ -49,9 +50,7 @@ log("\n[3] protocol VCVoiceShortcutManagerXPCInterface")
 p_real = objc.objc_getProtocol(b'VCVoiceShortcutManagerXPCInterface')
 log("  result:", hex(p_real) if p_real else "NIL")
 if not p_real:
-    log("  => Real protocol NOT registered in runtime")
-    log("  => Python-only approach cannot proceed")
-    log("  => Need ObjC helper (clang compile) or prebuilt binary")
+    log("  => Real protocol NOT registered - need ObjC helper")
     sys.exit(1)
 
 # [4] NSXPCInterface + connection
@@ -83,7 +82,6 @@ log("  getVoiceShortcutsWithCompletion_:", bool(r2))
 
 if not r1:
     log("  => proxy does NOT respond to resolveBookmarkData")
-    log("  => protocol/interface mismatch")
     send_1(conn, S('invalidate'))
     sys.exit(1)
 
@@ -207,4 +205,3 @@ log("error domain:", result_flag["err_domain"])
 send_1(conn, S('invalidate'))
 log("done")
 PYEND
-python3 ~/Documents/xuxich.py

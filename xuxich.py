@@ -1,125 +1,210 @@
-#!/usr/bin/env python3
-import ctypes, os, sys, subprocess, traceback, time
+cat > ~/Documents/hotd0g_full.py << 'PYEND'
+import ctypes, time, sys
 
 def log(*a):
-    print(*a, flush=True)  # flush so we see output even if crash
+    print(*a, flush=True)
 
-log("="*60)
-log("hotd0g XPC diagnostic probe")
-log("="*60)
-log(f"Python {sys.version}")
-log(f"exe={sys.executable}")
-log(f"uid={os.getuid()} gid={os.getgid()}")
-log(f"platform={sys.platform}")
-log(f"pid={os.getpid()}")
+log("=" * 60)
+log("hotd0g full test - protocols, connection, resolveBookmarkData")
+log("=" * 60)
 
-# ---- 1. entitlements ----
-log("\n[1] Self code signature")
-try:
-    out = subprocess.run(["codesign","-d","--entitlements","-","--xml",sys.executable],
-                         capture_output=True, timeout=5)
-    log(f"rc={out.returncode}")
-    txt = out.stdout.decode("utf-8","replace") + out.stderr.decode("utf-8","replace")
-    hits = [l.strip() for l in txt.splitlines() if any(k in l.lower() for k in ("siri","entitlement","application","team"))]
-    log("\n".join(hits[:30]) if hits else txt[:500])
-except Exception as e:
-    log(f"err: {type(e).__name__}: {e}")
+# [1] dlopen private frameworks
+log("\n[1] dlopen private frameworks")
+for f in [
+    "/System/Library/PrivateFrameworks/VoiceShortcuts.framework/VoiceShortcuts",
+    "/System/Library/PrivateFrameworks/LinkServices.framework/LinkServices",
+    "/System/Library/PrivateFrameworks/LinkMetadata.framework/LinkMetadata",
+    "/System/Library/PrivateFrameworks/WorkflowKit.framework/WorkflowKit",
+    "/System/Library/Frameworks/FileProvider.framework/FileProvider",
+]:
+    try:
+        ctypes.CDLL(f, mode=ctypes.RTLD_GLOBAL)
+        log("  OK:", f.split("/")[-1])
+    except Exception as e:
+        log("  FAIL:", f.split("/")[-1], e)
 
-# ---- 2. load Foundation ----
-log("\n[2] Load Foundation + ObjC")
-try:
-    objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
-    foundation = ctypes.CDLL("/System/Library/Frameworks/Foundation.framework/Foundation")
-    objc.objc_getClass.restype = ctypes.c_void_p
-    objc.objc_getClass.argtypes = [ctypes.c_char_p]
-    objc.sel_registerName.restype = ctypes.c_void_p
-    objc.sel_registerName.argtypes = [ctypes.c_char_p]
-    log("loaded")
-except Exception as e:
-    log(f"FATAL: {e}")
+# [2] objc runtime
+log("\n[2] objc runtime")
+objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+objc.objc_getClass.restype = ctypes.c_void_p
+objc.objc_getClass.argtypes = [ctypes.c_char_p]
+objc.sel_registerName.restype = ctypes.c_void_p
+objc.sel_registerName.argtypes = [ctypes.c_char_p]
+objc.objc_getProtocol.restype = ctypes.c_void_p
+objc.objc_getProtocol.argtypes = [ctypes.c_char_p]
+
+S = lambda n: objc.sel_registerName(n.encode())
+C = lambda n: objc.objc_getClass(n.encode())
+msg_send = ctypes.cast(objc.objc_msgSend, ctypes.c_void_p).value
+
+send_1 = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_send)
+send_2 = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_send)
+send_3 = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_send)
+send_6 = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(msg_send)
+send_dbl = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_double)(msg_send)
+send_ulong = ctypes.CFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p)(msg_send)
+
+# [3] protocol
+log("\n[3] protocol VCVoiceShortcutManagerXPCInterface")
+p_real = objc.objc_getProtocol(b'VCVoiceShortcutManagerXPCInterface')
+log("  result:", hex(p_real) if p_real else "NIL")
+if not p_real:
+    log("  => Real protocol NOT registered in runtime")
+    log("  => Python-only approach cannot proceed")
+    log("  => Need ObjC helper (clang compile) or prebuilt binary")
     sys.exit(1)
 
-def S(name):  return objc.sel_registerName(name.encode())
-def C(name):  return objc.objc_getClass(name.encode())
+# [4] NSXPCInterface + connection
+log("\n[4] NSXPCInterface + NSXPCConnection")
+iface = send_2(C('NSXPCInterface'), S('interfaceWithProtocol:'), p_real)
+log("  iface:", hex(iface) if iface else None)
 
-# ---- 3. create NSXPCConnection ----
-log("\n[3] NSXPCConnection")
-try:
-    NSXPCConnection = C("NSXPCConnection")
-    if not NSXPCConnection:
-        log("FATAL: NSXPCConnection missing")
-        sys.exit(1)
-    log(f"NSXPCConnection: {hex(NSXPCConnection)}")
+buf = ctypes.create_string_buffer(b"com.apple.siri.VoiceShortcuts.xpc")
+svc = send_1(C('NSString'), S('stringWithUTF8String:'), ctypes.cast(buf, ctypes.c_void_p))
+log("  svc:", hex(svc) if svc else None)
 
-    # create NSString for service name
-    NSString = C("NSString")
-    if not NSString:
-        log("FATAL: NSString missing")
-        sys.exit(1)
-    buf = ctypes.create_string_buffer(b"com.apple.siri.VoiceShortcuts.xpc")
-    f_str = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(
-        ("objc_msgSend", objc))
-    name_ns = f_str(NSString, S("stringWithUTF8String:"), ctypes.cast(buf, ctypes.c_void_p))
-    log(f"NSString: {hex(name_ns) if name_ns else None}")
-    if not name_ns:
-        log("FATAL: NSString creation returned nil")
-        sys.exit(1)
+inst = send_1(C('NSXPCConnection'), S('alloc'))
+conn = send_3(inst, S('initWithMachServiceName:options:'), svc, 0)
+log("  conn:", hex(conn) if conn else None)
+send_2(conn, S('setRemoteObjectInterface:'), iface)
+send_1(conn, S('resume'))
+log("  resume sent, waiting 1.5s...")
+time.sleep(1.5)
 
-    # alloc
-    f_alloc = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(
-        ("objc_msgSend", objc))
-    inst = f_alloc(NSXPCConnection, S("alloc"))
-    log(f"alloc: {hex(inst) if inst else None}")
+proxy = send_1(conn, S('remoteObjectProxy'))
+log("  proxy:", hex(proxy) if proxy else None)
 
-    # initWithMachServiceName:options:
-    f_init = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64)(
-        ("objc_msgSend", objc))
-    conn = f_init(inst, S("initWithMachServiceName:options:"), name_ns, 0)
-    log(f"initWithMachServiceName:options:0 -> {hex(conn) if conn else None}")
-    if not conn:
-        log("==> FAILURE: init returned nil (name invalid?)")
-        sys.exit(1)
+# [5] respondsToSelector
+log("\n[5] respondsToSelector checks")
+r1 = send_2(proxy, S('respondsToSelector:'), S('resolveBookmarkData:completion:'))
+log("  resolveBookmarkData:completion_:", bool(r1))
+r2 = send_2(proxy, S('respondsToSelector:'), S('getVoiceShortcutsWithCompletion:'))
+log("  getVoiceShortcutsWithCompletion_:", bool(r2))
 
-    # resume
-    f_void = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(
-        ("objc_msgSend", objc))
-    f_void(conn, S("resume"))
-    log("resume sent; waiting 1s for connection to settle")
-    time.sleep(1.0)
+if not r1:
+    log("  => proxy does NOT respond to resolveBookmarkData")
+    log("  => protocol/interface mismatch")
+    send_1(conn, S('invalidate'))
+    sys.exit(1)
 
-    # remoteObjectProxy
-    f_proxy = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(
-        ("objc_msgSend", objc))
-    proxy = f_proxy(conn, S("remoteObjectProxy"))
-    log(f"remoteObjectProxy -> {hex(proxy) if proxy else None}")
+# [6] bookmark for AppGroup parent
+log("\n[6] bookmark AppGroup parent")
+target = "/private/var/mobile/Containers/Shared/AppGroup"
+tbuf = ctypes.create_string_buffer(target.encode())
+path_ns = send_1(C('NSString'), S('stringWithUTF8String:'), ctypes.cast(tbuf, ctypes.c_void_p))
+url = send_2(C('NSURL'), S('fileURLWithPath:'), path_ns)
+log("  url:", hex(url) if url else None)
 
-    if not proxy:
-        log("==> FAILURE: proxy is nil (connection gate at mach-lookup)")
-        log("    Check plist MachServices.RequireEntitlement")
-    else:
-        log("==> Connection authorized at XPC layer")
+bm = send_6(url, S('bookmarkDataWithOptions:includingResourceValuesForKeys:relativeToURL:error:'),
+            0, 0, 0, 0)
+log("  bm obj:", hex(bm) if bm else None)
+if bm:
+    log("  bm bytes:", send_ulong(bm, S('length')))
+else:
+    log("  bookmark creation failed")
+    send_1(conn, S('invalidate'))
+    sys.exit(1)
 
-    # invalidate
-    f_void(conn, S("invalidate"))
-    log("invalidate sent")
-except Exception as e:
-    log(f"EXCEPTION in step 3: {type(e).__name__}: {e}")
-    traceback.print_exc()
+# [7] resolveBookmarkData with ObjC block via ctypes
+log("\n[7] resolveBookmarkData:completion: via ObjC block")
 
-# ---- 4. plist check ----
-log("\n[4] siriactionsd plist")
-for p in ["/System/Library/LaunchDaemons/com.apple.siriactionsd.plist",
-          "/System/Library/LaunchAgents/com.apple.siriactionsd.plist"]:
-    if os.path.exists(p):
-        log(f"exists: {p}")
+class BlockDescriptor(ctypes.Structure):
+    _fields_ = [("reserved", ctypes.c_ulong), ("size", ctypes.c_ulong)]
+
+class BlockLiteral(ctypes.Structure):
+    _fields_ = [
+        ("isa", ctypes.c_void_p),
+        ("flags", ctypes.c_int32),
+        ("reserved", ctypes.c_int32),
+        ("invoke", ctypes.c_void_p),
+        ("descriptor", ctypes.POINTER(BlockDescriptor)),
+    ]
+
+INVOKE_SIG = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+result_flag = {"done": False, "wrapper": 0, "scope_len": 0, "err_domain": None}
+
+def on_reply(block, wrapper, bookmark, error):
+    result_flag["done"] = True
+    result_flag["wrapper"] = wrapper
+    log("  >>> CALLBACK")
+    log("      wrapper:", hex(wrapper) if wrapper else None)
+    log("      bookmark:", hex(bookmark) if bookmark else None)
+    log("      error:", hex(error) if error else None)
+    if wrapper:
         try:
-            out = subprocess.run(["plutil","-p",p], capture_output=True, timeout=5)
-            log(out.stdout.decode("utf-8","replace")[:3000])
-        except Exception as e:
-            log(f"plutil err: {e}")
-    else:
-        log(f"not found: {p}")
+            kb = ctypes.create_string_buffer(b"scope")
+            kns = send_1(C('NSString'), S('stringWithUTF8String:'), ctypes.cast(kb, ctypes.c_void_p))
+            scope = send_2(wrapper, S('valueForKey:'), kns)
+            if scope:
+                n = send_ulong(scope, S('length'))
+                result_flag["scope_len"] = n
+                log("      scope length:", n)
+        except Exception as ex:
+            log("      scope KVC err:", ex)
+        try:
+            kb2 = ctypes.create_string_buffer(b"url")
+            kns2 = send_1(C('NSString'), S('stringWithUTF8String:'), ctypes.cast(kb2, ctypes.c_void_p))
+            wurl = send_2(wrapper, S('valueForKey:'), kns2)
+            if wurl:
+                upath = send_1(wurl, S('path'))
+                if upath:
+                    upstr = send_1(upath, S('UTF8String'))
+                    if upstr:
+                        log("      url.path:", ctypes.string_at(upstr).decode('utf-8', 'replace'))
+        except Exception as ex:
+            log("      url KVC err:", ex)
+    if error:
+        try:
+            d = send_1(error, S('domain'))
+            if d:
+                ds = send_1(d, S('UTF8String'))
+                if ds:
+                    dom = ctypes.string_at(ds).decode('utf-8', 'replace')
+                    result_flag["err_domain"] = dom
+                    log("      err.domain:", dom)
+        except Exception as ex:
+            log("      err.domain err:", ex)
 
-log("\n" + "="*60)
-log("DONE")
-log("="*60)
+cb = INVOKE_SIG(on_reply)
+
+try:
+    libsystem = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    nsconcrete = ctypes.c_void_p.in_dll(libsystem, "_NSConcreteGlobalBlock").value
+    log("  _NSConcreteGlobalBlock:", hex(nsconcrete))
+except Exception as e:
+    log("  FAIL _NSConcreteGlobalBlock:", e)
+    send_1(conn, S('invalidate'))
+    sys.exit(1)
+
+descriptor = BlockDescriptor(reserved=0, size=32)
+block = BlockLiteral()
+block.isa = nsconcrete
+block.flags = 0x10000000
+block.reserved = 0
+block.invoke = ctypes.cast(cb, ctypes.c_void_p).value
+block.descriptor = ctypes.pointer(descriptor)
+
+block_ptr = ctypes.addressof(block)
+log("  block_ptr:", hex(block_ptr))
+
+send_3(proxy, S('resolveBookmarkData:completion:'), bm, block_ptr)
+log("  call sent, pumping runloop 6s...")
+
+try:
+    now = send_dbl(C('NSDate'), S('dateWithTimeIntervalSinceNow:'), 6.0)
+    rl = send_1(C('NSRunLoop'), S('currentRunLoop'))
+    send_2(rl, S('runUntilDate:'), now)
+except Exception as e:
+    log("  runloop err:", e)
+    time.sleep(6)
+
+log("\n=== summary ===")
+log("callback received:", result_flag["done"])
+log("wrapper:", hex(result_flag["wrapper"]) if result_flag["wrapper"] else None)
+log("scope length:", result_flag["scope_len"])
+log("error domain:", result_flag["err_domain"])
+
+send_1(conn, S('invalidate'))
+log("done")
+PYEND
+python3 ~/Documents/hotd0g_full.py

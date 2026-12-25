@@ -160,7 +160,7 @@ except Exception as e:
 descriptor = BlockDescriptor(reserved=0, size=32)
 block = BlockLiteral()
 block.isa = isa_ptr
-block.flags = 0x10000000  # BLOCK_IS_GLOBAL
+block.flags = 0x10000000
 block.reserved = 0
 block.invoke = ctypes.cast(cb, ctypes.c_void_p).value
 block.descriptor = ctypes.pointer(descriptor)

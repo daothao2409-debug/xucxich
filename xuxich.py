@@ -1,4 +1,4 @@
-cat > ~/Documents/hotd0g_safe.py << 'PYEND'
+cat > ~/Documents/xuxich.py << 'PYEND'
 #!/usr/bin/env python3
 import ctypes, sys, os, time
 

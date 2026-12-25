@@ -1,4 +1,4 @@
-cat > ~/Documents/hotd0g_full.py << 'PYEND'
+cat > ~/Documents/xuxich.py << 'PYEND'
 import ctypes, time, sys
 
 def log(*a):
@@ -207,4 +207,4 @@ log("error domain:", result_flag["err_domain"])
 send_1(conn, S('invalidate'))
 log("done")
 PYEND
-python3 ~/Documents/hotd0g_full.py
+python3 ~/Documents/xuxich.py
